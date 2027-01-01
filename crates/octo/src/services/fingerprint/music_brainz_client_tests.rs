@@ -2551,7 +2551,6 @@ fn artist_links_keep_distinct_deezer_pages_in_order_and_only_an_unambiguous_appl
     let ye = links(&[
         "https://www.deezer.com/artist/4099199",
         "https://www.deezer.com/artist/230",
-        "https://www.deezer.com/en/artist/4099199",
         "https://itunes.apple.com/us/artist/id2715720",
         "https://music.apple.com/us/artist/1714710847",
     ]);

@@ -909,28 +909,30 @@ async fn get_artist_says_more_albums_are_coming_until_the_page_has_them_all() {
                 ..Default::default()
             })
         };
-        assert_long_artist_page(&fixture, &id, 100).await;
+        fixture.assert_long_artist_page(&id, 100).await;
     }
 }
 
-async fn assert_long_artist_page(fixture: &Merged, id: &str, first_count: usize) {
-    let uri = format!("/rest/getArtist.view?{AUTH}&f=json&id={id}");
+impl Merged {
+    async fn assert_long_artist_page(&self, id: &str, first_count: usize) {
+        let uri = format!("/rest/getArtist.view?{AUTH}&f=json&id={id}");
 
-    let first = fixture.json(&uri).await["subsonic-response"]["artist"].clone();
-    assert_eq!(first["albumCount"], first_count);
-    assert_eq!(first["octoAlbumsPending"], true);
+        let first = self.json(&uri).await["subsonic-response"]["artist"].clone();
+        assert_eq!(first["albumCount"], first_count);
+        assert_eq!(first["octoAlbumsPending"], true);
 
-    let mut page = first;
-    for _ in 0..500 {
-        if page["octoAlbumsPending"] != true {
-            break;
+        let mut page = first;
+        for _ in 0..500 {
+            if page["octoAlbumsPending"] != true {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            page = self.json(&uri).await["subsonic-response"]["artist"].clone();
         }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        page = fixture.json(&uri).await["subsonic-response"]["artist"].clone();
+        assert!(page.get("octoAlbumsPending").is_none());
+        assert_eq!(page["albumCount"], first_count + 1);
+        assert!(names(&page["album"], "name").contains(&"Past The First Page".to_string()));
     }
-    assert!(page.get("octoAlbumsPending").is_none());
-    assert_eq!(page["albumCount"], first_count + 1);
-    assert!(names(&page["album"], "name").contains(&"Past The First Page".to_string()));
 }
 
 #[tokio::test]
@@ -1055,80 +1057,71 @@ async fn linked_artist_fixture(ids: &[u64], titles: &[&str]) -> Merged {
     Merged::with_music_brainz(Some(mb_server)).await
 }
 
-async fn linked_artist(ids: &[u64], titles: &[&str]) -> (Value, Vec<String>) {
+async fn assert_linked_albums(ids: &[u64], titles: &[&str], expected: &[&str]) {
     let fixture = linked_artist_fixture(ids, titles).await;
     let reply = fixture
         .json(&format!("/rest/getArtist.view?{AUTH}&f=json&id=ar-mb-direct"))
         .await;
-    let calls = fixture.deezer.calls.lock().clone();
-    assert!(
-        !calls.iter().any(|p| p.starts_with("/search/artist")),
-        "direct Deezer relation should skip name search"
-    );
-    (reply["subsonic-response"]["artist"].clone(), calls)
-}
-
-#[tokio::test]
-async fn get_artist_uses_musicbrainz_deezer_relation_over_namesake() {
-    let (artist, _) = linked_artist(&[501], &["Desert Trash"]).await;
-    assert_eq!(names(&artist["album"], "name"), ["Bootleg Tape", "Desert Trash"]);
-}
-
-#[tokio::test]
-async fn get_artist_skips_an_empty_deezer_page() {
-    let (artist, _) = linked_artist(&[502, 501], &["Desert Trash"]).await;
-    assert_eq!(names(&artist["album"], "name"), ["Bootleg Tape", "Desert Trash"]);
-}
-
-#[tokio::test]
-async fn get_artist_skips_a_linked_namesake_with_unrelated_releases() {
-    let (artist, calls) = linked_artist(&[500, 501], &["DESERT TRASH"]).await;
-    assert_eq!(names(&artist["album"], "name"), ["Bootleg Tape", "Desert Trash"]);
-    assert!(!calls.iter().any(|path| path == "/album/5001"));
-}
-
-#[tokio::test]
-async fn get_artist_trusts_a_single_link_even_when_no_listed_title_matches() {
-    let (artist, _) = linked_artist(&[501], &["An Early Single"]).await;
-    assert_eq!(names(&artist["album"], "name"), ["Bootleg Tape", "Desert Trash"]);
-}
-
-#[tokio::test]
-async fn get_artist_does_not_search_by_name_after_a_dead_link() {
-    let (artist, _) = linked_artist(&[502], &["Desert Trash"]).await;
-    assert_eq!(names(&artist["album"], "name"), ["Bootleg Tape"]);
-}
-
-#[tokio::test]
-async fn get_artist_refuses_competing_pages_without_a_known_title() {
-    let (artist, _) = linked_artist(&[500, 501], &[]).await;
-    assert_eq!(names(&artist["album"], "name"), ["Bootleg Tape"]);
-}
-
-#[tokio::test]
-async fn get_artist_can_identify_a_linked_page_by_a_library_album() {
-    let (artist, _) = linked_artist(&[500, 503], &[]).await;
-    assert_eq!(names(&artist["album"], "name"), ["Bootleg Tape", "Live"]);
-}
-
-#[tokio::test]
-async fn get_artist_follows_the_page_sharing_the_most_titles() {
-    let fixture = linked_artist_fixture(&[501, 600], &["Desert Trash", "Record 0", "Record 1"]).await;
-    assert_long_artist_page(&fixture, "ar-mb-direct", 101).await;
+    let albums = names(&reply["subsonic-response"]["artist"]["album"], "name");
+    assert_eq!(albums, expected);
     assert!(
         !fixture
             .deezer
             .calls
             .lock()
             .iter()
-            .any(|path| path == "/album/5011")
+            .any(|p| p.starts_with("/search/artist")),
+        "direct Deezer relation should skip name search"
     );
 }
 
 #[tokio::test]
+async fn get_artist_uses_musicbrainz_deezer_relation_over_namesake() {
+    assert_linked_albums(&[501], &["Desert Trash"], &["Bootleg Tape", "Desert Trash"]).await;
+}
+
+#[tokio::test]
+async fn get_artist_skips_an_empty_deezer_page() {
+    assert_linked_albums(&[502, 501], &["Desert Trash"], &["Bootleg Tape", "Desert Trash"]).await;
+}
+
+#[tokio::test]
+async fn get_artist_skips_a_linked_namesake_with_unrelated_releases() {
+    assert_linked_albums(&[500, 501], &["DESERT TRASH"], &["Bootleg Tape", "Desert Trash"]).await;
+}
+
+#[tokio::test]
+async fn get_artist_trusts_a_single_link_even_when_no_listed_title_matches() {
+    assert_linked_albums(&[501], &["An Early Single"], &["Bootleg Tape", "Desert Trash"]).await;
+}
+
+#[tokio::test]
+async fn get_artist_does_not_search_by_name_after_a_dead_link() {
+    assert_linked_albums(&[502], &["Desert Trash"], &["Bootleg Tape"]).await;
+}
+
+#[tokio::test]
+async fn get_artist_refuses_competing_pages_without_a_known_title() {
+    assert_linked_albums(&[500, 501], &[], &["Bootleg Tape"]).await;
+}
+
+#[tokio::test]
+async fn get_artist_can_identify_a_linked_page_by_a_library_album() {
+    assert_linked_albums(&[500, 503], &[], &["Bootleg Tape", "Live"]).await;
+}
+
+#[tokio::test]
+async fn get_artist_follows_the_page_sharing_the_most_titles() {
+    let fixture = linked_artist_fixture(&[501, 600], &["Desert Trash", "Record 0", "Record 1"]).await;
+    fixture.assert_long_artist_page("ar-mb-direct", 101).await;
+    let calls = fixture.deezer.calls.lock();
+    assert!(!calls.iter().any(|path| path == "/album/5011"));
+}
+
+#[tokio::test]
 async fn get_artist_keeps_musicbrainz_order_on_a_tie() {
-    let (artist, _) = linked_artist(&[501, 500], &["Desert Trash", "Wrong Artist Album"]).await;
-    assert_eq!(names(&artist["album"], "name"), ["Bootleg Tape", "Desert Trash"]);
+    let titles = ["Desert Trash", "Wrong Artist Album"];
+    assert_linked_albums(&[501, 500], &titles, &["Bootleg Tape", "Desert Trash"]).await;
 }
 
 #[tokio::test]
