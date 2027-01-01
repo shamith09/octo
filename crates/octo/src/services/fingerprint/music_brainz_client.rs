@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use futures::FutureExt;
+use indexmap::IndexSet;
 use octo_core::common::{SongIdentity, dotnet, octo_user_agent};
 use octo_core::fingerprint::acoust_id_client::{AnswerArtist, AnswerRecording};
 use octo_core::fingerprint::heart_gate::{AcquisitionOrigin, MusicBrainzFact};
@@ -43,15 +44,12 @@ use crate::services::framework::http::{client_builder, parse_json, resolve};
 use crate::services::framework::{HttpAnswer, MemoryCache};
 use crate::services::metadata::deezer_metadata_service::{DeezerAsked, DeezerMetadataService};
 
-/// What MusicBrainz knows about an artist id for resolving their catalog page: a direct Deezer
-/// artist id from `url-rels` when linked, plus their release-group titles. The Apple artist id is
-/// given only when MusicBrainz links one: an artist with pages under several names has several.
+/// The artist's distinct Deezer pages in MusicBrainz order, their release-group titles and
+/// the Apple artist id when MusicBrainz links just one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ArtistCatalogLinks {
-    pub deezer_artist_id: Option<String>,
+    pub deezer_artist_ids: Vec<String>,
     pub apple_artist_id: Option<u64>,
-    /// Whether the Deezer artist is the only one linked, so it is the Apple artist's own.
-    pub one_deezer_artist: bool,
     pub release_titles: Vec<String>,
 }
 
@@ -91,7 +89,7 @@ pub fn deezer_artist_id_from_url(raw: &str) -> Option<String> {
     }
 }
 
-/// Parses an artist lookup (`inc=url-rels+release-groups`) into a direct Deezer artist id and
+/// Parses an artist lookup (`inc=url-rels+release-groups`) into catalog links and
 /// release-group titles for namesake disambiguation.
 pub fn parse_artist_catalog_links(doc: &Value) -> ArtistCatalogLinks {
     let links: Vec<&str> = doc
@@ -102,7 +100,7 @@ pub fn parse_artist_catalog_links(doc: &Value) -> ArtistCatalogLinks {
         .filter(|rel| rel.get("ended").and_then(Value::as_bool) != Some(true))
         .filter_map(|rel| rel.get("url")?.get("resource")?.as_str())
         .collect();
-    let deezer_artists: Vec<String> = links
+    let deezer_artist_ids: IndexSet<_> = links
         .iter()
         .filter_map(|link| deezer_artist_id_from_url(link))
         .collect();
@@ -124,8 +122,7 @@ pub fn parse_artist_catalog_links(doc: &Value) -> ArtistCatalogLinks {
         })
         .unwrap_or_default();
     ArtistCatalogLinks {
-        one_deezer_artist: deezer_artists.iter().collect::<HashSet<_>>().len() == 1,
-        deezer_artist_id: deezer_artists.into_iter().next(),
+        deezer_artist_ids: deezer_artist_ids.into_iter().collect(),
         apple_artist_id: match apple_artists.len() {
             1 => apple_artists.into_iter().next(),
             _ => None,
@@ -896,9 +893,8 @@ impl MusicBrainzClient {
         Ok(Some(country))
     }
 
-    /// Resolves a MusicBrainz artist id to a direct Deezer artist id (from `url-rels`) and the
-    /// artist's release-group titles, cached for a day. Returns None when the id is invalid or
-    /// MusicBrainz could not answer.
+    /// Looks up an artist's catalog links and release-group titles, cached for a day. Returns
+    /// None when the id is invalid or MusicBrainz could not answer.
     pub async fn artist_catalog_links(&self, mbid: &str) -> Option<ArtistCatalogLinks> {
         let id = dotnet::to_lower_invariant(mbid.trim());
         if !pure::is_mbid(&id) {
