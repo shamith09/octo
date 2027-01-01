@@ -321,9 +321,8 @@ pub async fn get_artist(State(state): State<AppState>, req: Request) -> AppResul
         .filter_map(|album| album.as_object()?.get("name").and_then(to_text))
         .collect();
 
-    // When Navidrome gives a MusicBrainz artist id, use it to break namesake ties: first via
-    // a direct Deezer URL relation, otherwise by combining MusicBrainz release-group titles
-    // with the library's own albums and refusing to fall back to an unverified namesake.
+    // Prefer the artist's MusicBrainz links to a name search. When several Deezer pages
+    // are linked, the library's albums and MusicBrainz release groups tell them apart.
     let shows_outside = state.settings.current().subsonic.outside_music.shows_outside();
     let mb_links = if shows_outside && !artist_mbid.is_empty() {
         state.music_brainz.artist_catalog_links(&artist_mbid).await
@@ -331,18 +330,32 @@ pub async fn get_artist(State(state): State<AppState>, req: Request) -> AppResul
         None
     };
 
-    if let Some(links) = mb_links.as_ref().filter(|links| links.one_deezer_artist)
-        && let (Some(deezer_id), Some(apple_id)) = (&links.deezer_artist_id, links.apple_artist_id)
-    {
-        metadata.link_catalog_artists(deezer_id, apple_id);
-    }
-
+    let known_titles = |release_titles: &[String]| {
+        let mut titles = local_album_titles.clone();
+        titles.extend_from_slice(release_titles);
+        titles
+    };
     let mut outside: ArtistPage = if !shows_outside {
         ArtistPage::default()
-    } else if let Some(deezer_id) = mb_links
+    } else if let Some(links) = mb_links
         .as_ref()
-        .and_then(|links| links.deezer_artist_id.as_deref())
+        .filter(|links| links.deezer_artist_ids.len() > 1)
     {
+        metadata
+            .get_artist_page(ArtistPageOf::Linked {
+                name: &artist_name,
+                catalog_ids: &links.deezer_artist_ids,
+                titles: &known_titles(&links.release_titles),
+            })
+            .await
+    } else if let Some(links) = &mb_links
+        && let [deezer_id] = links.deezer_artist_ids.as_slice()
+    {
+        // MusicBrainz includes at most 25 release groups here. Even the artist's own
+        // page can have none of those titles.
+        if let Some(apple_id) = links.apple_artist_id {
+            metadata.link_catalog_artists(deezer_id, apple_id);
+        }
         metadata
             .get_artist_page(ArtistPageOf::Catalog {
                 name: &artist_name,
@@ -364,13 +377,11 @@ pub async fn get_artist(State(state): State<AppState>, req: Request) -> AppResul
             let provider = deezer_artist.external_provider.as_deref().unwrap_or_default();
             let external_id = deezer_artist.external_id.as_deref().unwrap_or_default();
             if let Some(links) = mb_links.as_ref().filter(|l| !l.release_titles.is_empty()) {
-                let mut known_titles = local_album_titles.clone();
-                known_titles.extend(links.release_titles.iter().cloned());
                 metadata
                     .get_artist_page(ArtistPageOf::Named {
                         provider,
                         id: external_id,
-                        library_titles: Some(&known_titles),
+                        library_titles: Some(&known_titles(&links.release_titles)),
                         strict: true,
                     })
                     .await
@@ -393,7 +404,9 @@ pub async fn get_artist(State(state): State<AppState>, req: Request) -> AppResul
     };
     if outside.albums.is_empty()
         && shows_outside
-        && let Some(links) = mb_links.as_ref().filter(|links| links.deezer_artist_id.is_none())
+        && let Some(links) = mb_links
+            .as_ref()
+            .filter(|links| links.deezer_artist_ids.is_empty())
         && let Some(apple_id) = links.apple_artist_id
     {
         outside = metadata

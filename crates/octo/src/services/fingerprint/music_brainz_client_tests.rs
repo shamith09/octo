@@ -2540,7 +2540,7 @@ fn deezer_artist_id_from_url_extracts_standard_and_localized_links() {
 }
 
 #[test]
-fn an_artist_with_several_apple_or_deezer_pages_links_no_pair() {
+fn artist_links_keep_distinct_deezer_pages_in_order_and_only_an_unambiguous_apple_page() {
     let links = |urls: &[&str]| {
         let relations: Vec<Value> = urls
             .iter()
@@ -2549,21 +2549,21 @@ fn an_artist_with_several_apple_or_deezer_pages_links_no_pair() {
         parse_artist_catalog_links(&serde_json::json!({ "relations": relations }))
     };
     let ye = links(&[
-        "https://www.deezer.com/artist/230",
         "https://www.deezer.com/artist/4099199",
+        "https://www.deezer.com/artist/230",
         "https://itunes.apple.com/us/artist/id2715720",
         "https://music.apple.com/us/artist/1714710847",
     ]);
-    assert_eq!(ye.deezer_artist_id.as_deref(), Some("230"));
-    assert!(!ye.one_deezer_artist);
+    assert_eq!(ye.deezer_artist_ids, ["4099199", "230"]);
     assert_eq!(ye.apple_artist_id, None);
 
     let one = links(&[
         "https://www.deezer.com/artist/7046191",
+        "https://www.deezer.com/fr/artist/7046191",
         "https://music.apple.com/us/album/932599553",
         "https://itunes.apple.com/us/artist/id932599553",
     ]);
-    assert!(one.one_deezer_artist);
+    assert_eq!(one.deezer_artist_ids, ["7046191"]);
     assert_eq!(one.apple_artist_id, Some(932_599_553));
 }
 
@@ -2600,9 +2600,8 @@ async fn artist_catalog_links_reads_deezer_relation_and_release_groups_and_cache
     assert_eq!(
         first,
         ArtistCatalogLinks {
-            deezer_artist_id: Some("777".into()),
+            deezer_artist_ids: vec!["777".into()],
             apple_artist_id: Some(555),
-            one_deezer_artist: true,
             release_titles: vec!["Desert Trash".into(), "Just Enough".into()],
         }
     );

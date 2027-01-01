@@ -33,6 +33,13 @@ pub enum ArtistPageOf<'a> {
         library_titles: Option<&'a [String]>,
         strict: bool,
     },
+    /// The artist's linked catalog ids in MusicBrainz order. Titles from the library and
+    /// MusicBrainz tell the pages apart.
+    Linked {
+        name: &'a str,
+        catalog_ids: &'a [String],
+        titles: &'a [String],
+    },
     /// The catalog's own artist id.
     Catalog { name: &'a str, catalog_id: &'a str },
 }
@@ -301,7 +308,8 @@ pub trait IMusicMetadataService: Send + Sync {
     }
 
     /// An artist's albums for their page, with whether more of them are still being looked up. A
-    /// provider that looks up nothing more answers its plain list.
+    /// provider that looks up nothing more answers its plain list. One that cannot tell the
+    /// linked pages apart returns no albums for them.
     async fn get_artist_page(&self, of: ArtistPageOf<'_>) -> ArtistPage {
         let albums = match of {
             ArtistPageOf::Named {
@@ -323,6 +331,7 @@ pub trait IMusicMetadataService: Send + Sync {
                     .await
             }
             ArtistPageOf::Named { provider, id, .. } => self.get_artist_albums(provider, id).await,
+            ArtistPageOf::Linked { .. } => Vec::new(),
             ArtistPageOf::Catalog { name, catalog_id } => {
                 self.get_artist_albums_by_catalog_id(name, catalog_id).await
             }

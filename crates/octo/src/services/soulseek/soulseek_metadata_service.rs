@@ -277,7 +277,15 @@ fn release_type_list(record_type: Option<&str>, title: &str) -> Vec<String> {
         .collect()
 }
 
-/// How many of an artist's releases the library holds, by the matcher's key.
+fn title_keys(titles: &[String]) -> HashSet<String> {
+    titles
+        .iter()
+        .map(|title| SongIdentity::key(title))
+        .filter(|key| !key.is_empty())
+        .collect()
+}
+
+/// How many of an artist's releases match a known title.
 fn shared_count(releases: &[AlbumHit], owned: &HashSet<String>) -> usize {
     releases
         .iter()
@@ -1242,12 +1250,7 @@ impl Inner {
             return ArtistPage::default();
         };
 
-        let owned: HashSet<String> = library_album_titles
-            .unwrap_or_default()
-            .iter()
-            .map(|title| SongIdentity::key(title))
-            .filter(|key| !key.is_empty())
-            .collect();
+        let owned = title_keys(library_album_titles.unwrap_or_default());
         let mut sorted: Vec<&String> = owned.iter().collect();
         sorted.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
         let key = format!(
@@ -1306,6 +1309,34 @@ impl Inner {
         ArtistPage {
             albums: self.to_albums(name, walk),
             more_coming: walk.more_coming,
+        }
+    }
+
+    /// The linked page whose first listing shares the most known titles. MusicBrainz order
+    /// breaks ties. If none shares a title, the page is empty.
+    async fn linked_artist_page(
+        self: &Arc<Self>,
+        name: &str,
+        ids: &[String],
+        titles: &[String],
+    ) -> ArtistPage {
+        let known = title_keys(titles);
+        let mut best = 0;
+        let mut picked = None;
+        for id in ids {
+            if best == known.len() {
+                break;
+            }
+            let releases = self.deezer.get_artist_albums(id, name).await;
+            let shared = shared_count(&releases, &known);
+            if shared > best {
+                best = shared;
+                picked = Some(id);
+            }
+        }
+        match picked {
+            Some(id) => self.artist_albums_for_catalog_id(name, id).await,
+            None => ArtistPage::default(),
         }
     }
 
@@ -2380,6 +2411,11 @@ impl IMusicMetadataService for SoulseekMetadataService {
                     .artist_albums(provider, id, library_titles, true, strict)
                     .await
             }
+            ArtistPageOf::Linked {
+                name,
+                catalog_ids,
+                titles,
+            } => self.inner.linked_artist_page(name, catalog_ids, titles).await,
             ArtistPageOf::Catalog { name, catalog_id } => {
                 self.inner.artist_albums_for_catalog_id(name, catalog_id).await
             }
